@@ -2,10 +2,9 @@
 //! powered by tiny-skia + ab_glyph.
 
 use std::f32::consts::PI;
-use std::path::Path;
 use std::sync::OnceLock;
 
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use image::{imageops::FilterType, RgbaImage};
 use tiny_skia::{
     Color, FillRule, IntSize, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint,
@@ -21,41 +20,34 @@ pub const CANVAS_H: u32 = 1080;
 pub const SQUARE_SZ: u32 = 1080;
 
 pub struct FontPack {
-    pub regular: FontVec,
-    pub semibold: FontVec,
-    pub bold: FontVec,
+    pub regular: FontArc,
+    pub semibold: FontArc,
+    pub bold: FontArc,
 }
 
 impl FontPack {
     pub fn load() -> Result<Self, String> {
-        let regular_bytes = load_first_font_bytes(&[
+        let regular = load_first_font(&[
             "Inter-Regular.ttf",
             "assets/Inter-Regular.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
             r"C:\Windows\Fonts\arial.ttf",
         ])?;
-        let semibold_bytes = load_first_font_bytes(&[
+        let semibold = load_first_font(&[
             "Inter-SemiBold.ttf",
             "assets/Inter-SemiBold.ttf",
             r"C:\Windows\Fonts\seguisb.ttf",
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\arialbd.ttf",
         ])
-        .unwrap_or_else(|_| regular_bytes.clone());
-        let bold_bytes = load_first_font_bytes(&[
+        .unwrap_or_else(|_| regular.clone());
+        let bold = load_first_font(&[
             "Inter-Bold.ttf",
             "assets/Inter-Bold.ttf",
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\arialbd.ttf",
         ])
-        .unwrap_or_else(|_| semibold_bytes.clone());
-
-        let regular = FontVec::try_from_vec(regular_bytes)
-            .map_err(|_| "Falha ao carregar fonte regular.".to_string())?;
-        let semibold = FontVec::try_from_vec(semibold_bytes)
-            .map_err(|_| "Falha ao carregar fonte semibold.".to_string())?;
-        let bold = FontVec::try_from_vec(bold_bytes)
-            .map_err(|_| "Falha ao carregar fonte bold.".to_string())?;
+        .unwrap_or_else(|_| semibold.clone());
 
         Ok(Self {
             regular,
@@ -65,14 +57,11 @@ impl FontPack {
     }
 }
 
-fn load_first_font_bytes(candidates: &[&str]) -> Result<Vec<u8>, String> {
-    for path_str in candidates {
-        let p = Path::new(path_str);
-        if p.exists() {
-            if let Ok(bytes) = std::fs::read(p) {
-                if FontVec::try_from_vec(bytes.clone()).is_ok() {
-                    return Ok(bytes);
-                }
+fn load_first_font(candidates: &[&str]) -> Result<FontArc, String> {
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            if let Ok(font) = FontArc::try_from_vec(bytes) {
+                return Ok(font);
             }
         }
     }
@@ -1956,18 +1945,6 @@ fn extract_initials(name: &str) -> String {
     format!("{a}{b}").to_uppercase()
 }
 
-pub fn pixmap_to_straight_rgba(pm: &Pixmap) -> Vec<u8> {
-    let mut out = Vec::with_capacity(pm.data().len());
-    for px in pm.pixels() {
-        let c = px.demultiply();
-        out.push(c.red());
-        out.push(c.green());
-        out.push(c.blue());
-        out.push(c.alpha());
-    }
-    out
-}
-
 /// Fast 2x2 box-filter downscale (1920x1080 -> 960x540 straight RGBA) for ultra-low RAM live preview.
 pub fn pixmap_to_half_preview_rgba(pm: &Pixmap) -> (usize, usize, Vec<u8>) {
     let w = pm.width() as usize;
@@ -2123,7 +2100,7 @@ fn draw_line(pm: &mut Pixmap, x1: f32, y1: f32, x2: f32, y2: f32, color: RgbaCol
 
 // ---- Anti-Aliased Typography (ab_glyph) ----
 
-fn measure_text(font: &FontVec, px: f32, text: &str, tracking: f32) -> f32 {
+fn measure_text(font: &FontArc, px: f32, text: &str, tracking: f32) -> f32 {
     let scaled = font.as_scaled(PxScale::from(px));
     let mut width = 0.0f32;
     let mut prev_id = None;
@@ -2138,7 +2115,7 @@ fn measure_text(font: &FontVec, px: f32, text: &str, tracking: f32) -> f32 {
     width
 }
 
-fn truncate_text(font: &FontVec, px: f32, text: &str, max_w: f32) -> String {
+fn truncate_text(font: &FontArc, px: f32, text: &str, max_w: f32) -> String {
     if measure_text(font, px, text, -0.5) <= max_w {
         return text.to_string();
     }
@@ -2159,7 +2136,7 @@ fn truncate_text(font: &FontVec, px: f32, text: &str, max_w: f32) -> String {
 #[allow(clippy::too_many_arguments)]
 fn draw_text(
     pm: &mut Pixmap,
-    font: &FontVec,
+    font: &FontArc,
     px: f32,
     x: f32,
     baseline_y: f32,
@@ -2221,7 +2198,7 @@ fn draw_text(
 
 fn draw_text_right(
     pm: &mut Pixmap,
-    font: &FontVec,
+    font: &FontArc,
     px: f32,
     right_x: f32,
     baseline_y: f32,
@@ -2234,7 +2211,7 @@ fn draw_text_right(
 
 fn draw_text_centered(
     pm: &mut Pixmap,
-    font: &FontVec,
+    font: &FontArc,
     px: f32,
     center_x: f32,
     baseline_y: f32,

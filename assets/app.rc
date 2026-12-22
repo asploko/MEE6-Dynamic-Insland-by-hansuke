@@ -1,8 +1,8 @@
 1 ICON "assets/logo.ico"
 
 1 VERSIONINFO
-FILEVERSION     3,4,2,0
-PRODUCTVERSION  3,4,2,0
+FILEVERSION     3,5,7,0
+PRODUCTVERSION  3,5,7,0
 FILEOS          0x40004
 FILETYPE        0x1
 BEGIN
@@ -12,12 +12,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName",      "hansuke"
       VALUE "FileDescription",  "MEE6 Dynamic Insland by hansuke"
-      VALUE "FileVersion",      "3.4.2.0"
+      VALUE "FileVersion",      "3.5.7.0"
       VALUE "InternalName",     "MEE6-Dynamic-Insland-by-hansuke"
       VALUE "LegalCopyright",   "Copyright (c) 2026 hansuke"
       VALUE "OriginalFilename", "MEE6-Dynamic-Insland-by-hansuke.exe"
       VALUE "ProductName",      "MEE6 Dynamic Insland by hansuke"
-      VALUE "ProductVersion",   "3.4.2.0"
+      VALUE "ProductVersion",   "3.5.7.0"
     END
   END
   BLOCK "VarFileInfo"

@@ -9,8 +9,8 @@ use std::time::{Duration as StdDuration, Instant};
 
 use arboard::Clipboard;
 use chrono::{Datelike, Duration, Local, NaiveDate};
-use eframe::egui::{
-    self, Align2, Color32, ColorImage, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke,
+use egui::{
+    Align2, Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke,
     TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand,
 };
 
@@ -134,7 +134,7 @@ fn forecast_image(
     avatar: Option<&image::RgbaImage>,
     lang: Lang,
 ) -> Result<arboard::ImageData<'static>, String> {
-    use crate::renderer::{pixmap_to_straight_rgba, render_infographic, FontPack};
+    use crate::renderer::{render_infographic, FontPack};
     use crate::theme::{ChartLayout, ChartTheme, ExportFormat};
     let pm = render_infographic(
         plan,
@@ -148,7 +148,8 @@ fn forecast_image(
     Ok(arboard::ImageData {
         width: pm.width() as usize,
         height: pm.height() as usize,
-        bytes: pixmap_to_straight_rgba(&pm).into(),
+        // O fundo opaco torna RGBA pré-multiplicado e RGBA direto idênticos.
+        bytes: pm.take().into(),
     })
 }
 
@@ -168,7 +169,8 @@ fn forecast_image_has_full_rgba_buffer() {
     let img = forecast_image(&plan, None, Lang::Pt).unwrap();
     assert_eq!((img.width, img.height), (1080, 1080));
     assert_eq!(img.bytes.len(), 1080 * 1080 * 4);
-    assert!(img.bytes.chunks_exact(4).any(|p| p[0] > 200 && p[3] == 255));
+    assert!(img.bytes.chunks_exact(4).all(|p| p[3] == 255));
+    assert!(img.bytes.chunks_exact(4).any(|p| p[0] > 200));
 }
 
 fn reminder_text(remaining: StdDuration) -> String {
@@ -286,6 +288,7 @@ pub struct DynamicIslandApp {
     // Aparência & sistema
     lang: Lang,
     island_theme: IslandTheme,
+    applied_visual_theme: Option<IslandTheme>,
     island_shape: IslandShape,
     island_position: IslandPosition,
     anim_style: AnimStyle,
@@ -313,7 +316,7 @@ pub struct DynamicIslandApp {
     sync_rx: Option<mee6_api::Search>,
     rank_cache: mee6_api::RankCache,
     rank_hint: String,
-    searching: usize,
+    search_rank: usize,
     retry_until: Option<Instant>,
     last_auto_sync: Instant,
 
@@ -367,7 +370,7 @@ pub struct DynamicIslandApp {
 }
 
 impl DynamicIslandApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(hwnd: windows::Win32::Foundation::HWND) -> Self {
         let cfg = load_config();
         let now = Local::now();
         let fallback_date = now.date_naive() + Duration::days(7);
@@ -394,6 +397,7 @@ impl DynamicIslandApp {
         let mut app = Self {
             lang: cfg.lang,
             island_theme: cfg.island_theme,
+            applied_visual_theme: None,
             island_shape: cfg.island_shape,
             island_position: cfg.island_position,
             anim_style: cfg.anim_style,
@@ -420,7 +424,7 @@ impl DynamicIslandApp {
             sync_rx: None,
             rank_cache: cfg.rank_cache,
             rank_hint: cfg.rank_hint.map(|n| n.to_string()).unwrap_or_default(),
-            searching: 1,
+            search_rank: 1,
             retry_until: None,
             last_auto_sync: now_inst,
 
@@ -457,13 +461,7 @@ impl DynamicIslandApp {
             position_dirty: true,
             window_outer_pos: None,
             #[cfg(windows)]
-            hwnd: {
-                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                let RawWindowHandle::Win32(handle) = _cc.window_handle().unwrap().as_raw() else {
-                    unreachable!("Expected a Win32 window")
-                };
-                windows::Win32::Foundation::HWND(handle.hwnd.get() as _)
-            },
+            hwnd,
             last_rgn_key: (0, 0, 0, 0, 0, false),
 
             toast_text: Some(if has_saved_server {
@@ -525,7 +523,7 @@ impl DynamicIslandApp {
             return;
         }
         self.retry_until = None;
-        self.searching = hint.unwrap_or(1);
+        self.search_rank = hint.unwrap_or(1);
         self.sync_error = None;
         self.last_auto_sync = Instant::now();
         if notify {
@@ -705,7 +703,7 @@ impl DynamicIslandApp {
                     }
                     SyncEvent::Searching(start) => {
                         self.retry_until = None;
-                        self.searching = start;
+                        self.search_rank = start;
                         return;
                     }
                     SyncEvent::Finished(result) => result,
@@ -885,7 +883,7 @@ impl DynamicIslandApp {
                             .color(if pal.is_light { Color32::WHITE } else { pal.bg }),
                     )
                     .fill(pal.accent)
-                    .rounding(9.0)
+                    .corner_radius(9.0)
                     .min_size(Vec2::new(115.0, 24.0));
                     if ui
                         .add(button)
@@ -1087,16 +1085,24 @@ impl DynamicIslandApp {
             }
             if self.hover_expand && !self.expanded {
                 let since = *self.hover_since.get_or_insert(now);
-                if since.elapsed() >= StdDuration::from_millis(90) {
+                let delay = StdDuration::from_millis(90).saturating_sub(since.elapsed());
+                if delay.is_zero() {
                     self.expanded = true;
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(delay);
                 }
             }
         } else {
             self.hover_since = None;
             if self.expanded && self.hover_expand && !has_focus {
                 let since = *self.leave_since.get_or_insert(now);
-                if since.elapsed() >= StdDuration::from_millis(360) {
+                let delay = StdDuration::from_millis(360).saturating_sub(since.elapsed());
+                if delay.is_zero() {
                     self.expanded = false;
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(delay);
                 }
             } else {
                 self.leave_since = None;
@@ -1114,19 +1120,19 @@ impl DynamicIslandApp {
     ) -> Option<usize> {
         let painter = ui.painter();
         let t = self.physics.expand_t.value.clamp(0.0, 1.0);
-        let rad = self.island_corner_radius(rect);
+        let rad = self.island_corner_radius(rect).round() as u8;
         let is_regression = plan.mode == PlanMode::Regression;
 
         let rounding = match self.island_shape {
             IslandShape::Notch if self.island_position != IslandPosition::BottomCenter => {
-                Rounding {
-                    nw: 0.0,
-                    ne: 0.0,
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
                     sw: rad,
                     se: rad,
                 }
             }
-            _ => Rounding::same(rad),
+            _ => CornerRadius::same(rad),
         };
 
         let accent = if alert_active {
@@ -1212,7 +1218,7 @@ impl DynamicIslandApp {
                         Pos2::new(x0 + i as f32 * (bar_w + gap), cy - bh * 0.5),
                         Vec2::new(bar_w, bh),
                     );
-                    painter.rect_filled(brect, Rounding::same(bar_w * 0.5), color);
+                    painter.rect_filled(brect, CornerRadius::from(bar_w * 0.5), color);
                 }
             }
             SpectrumStyle::PulseOrb => {
@@ -1477,7 +1483,7 @@ impl DynamicIslandApp {
                     }))
                     .fill(fill)
                     .stroke(stroke)
-                    .rounding(Rounding::same(10.0))
+                    .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(0.0, 22.0));
                 if ui.add(btn).clicked() {
                     self.active_tab = idx;
@@ -1488,7 +1494,7 @@ impl DynamicIslandApp {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let close_btn = egui::Button::new(RichText::new("×").size(10.5).color(pal.sec))
                     .fill(pal.card)
-                    .rounding(Rounding::same(9.0))
+                    .corner_radius(CornerRadius::same(9))
                     .min_size(Vec2::new(20.0, 20.0));
                 if ui.add(close_btn).on_hover_text("Fechar").clicked() {
                     self.flush_config_if_needed(true);
@@ -1497,7 +1503,7 @@ impl DynamicIslandApp {
 
                 let min_btn = egui::Button::new(RichText::new("—").size(10.5).color(pal.sec))
                     .fill(pal.card)
-                    .rounding(Rounding::same(9.0))
+                    .corner_radius(CornerRadius::same(9))
                     .min_size(Vec2::new(20.0, 20.0));
                 if ui.add(min_btn).on_hover_text("Recolher").clicked() {
                     self.expanded = false;
@@ -1512,7 +1518,7 @@ impl DynamicIslandApp {
                             pal.accent.b(),
                             30,
                         ))
-                        .rounding(Rounding::same(9.0))
+                        .corner_radius(CornerRadius::same(9))
                         .min_size(Vec2::new(22.0, 20.0));
                 if ui
                     .add(expand_big)
@@ -1615,15 +1621,15 @@ impl DynamicIslandApp {
                     } else if let (Some(g), Some(r)) =
                         (&self.connected_guild_name, self.connected_rank)
                     {
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(Color32::from_rgba_unmultiplied(
                                 pal.green.r(),
                                 pal.green.g(),
                                 pal.green.b(),
                                 28,
                             ))
-                            .rounding(Rounding::same(8.0))
-                            .inner_margin(egui::Margin::symmetric(6.0, 1.5))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(6, 2))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(format!("#{r}  ·  {g}"))
@@ -1645,7 +1651,7 @@ impl DynamicIslandApp {
                             pal.orange.b(),
                             28,
                         ))
-                        .rounding(Rounding::same(8.0));
+                        .corner_radius(CornerRadius::same(8));
                         if ui.add(conn_pill).clicked() {
                             self.active_tab = 2;
                         }
@@ -1753,11 +1759,11 @@ impl DynamicIslandApp {
             Pos2::new(bar_rect.right(), cy + 3.0),
         );
         ui.painter()
-            .rect_filled(track, Rounding::same(3.0), pal.card_alt);
+            .rect_filled(track, CornerRadius::same(3), pal.card_alt);
         let fill_w = track.width() * prog;
         let fill_r = Rect::from_min_size(track.min, Vec2::new(fill_w, 6.0));
         ui.painter()
-            .rect_filled(fill_r, Rounding::same(3.0), accent);
+            .rect_filled(fill_r, CornerRadius::same(3), accent);
 
         ui.horizontal(|ui| {
             ui.label(
@@ -1785,10 +1791,10 @@ impl DynamicIslandApp {
 
         // Rodapé funcional: Previsão rápida + Lembrete opcional
         ui.horizontal(|ui| {
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(pal.card_alt)
-                .rounding(Rounding::same(11.0))
-                .inner_margin(egui::Margin::symmetric(9.0, 5.0))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(egui::Margin::symmetric(9, 5))
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new(format!(
@@ -1806,7 +1812,7 @@ impl DynamicIslandApp {
                     let cancel =
                         egui::Button::new(RichText::new("Cancelar").size(12.0).color(pal.red))
                             .fill(pal.card_alt)
-                            .rounding(11.0)
+                            .corner_radius(11.0)
                             .min_size(Vec2::new(62.0, 28.0));
                     if ui
                         .add(cancel)
@@ -1830,7 +1836,7 @@ impl DynamicIslandApp {
                 } else {
                     color.linear_multiply(0.24)
                 })
-                .rounding(11.0)
+                .corner_radius(11.0)
                 .min_size(Vec2::new(72.0, 28.0));
                 let hint = match self.reminder {
                     Reminder::Running(_) => "Pausar contagem",
@@ -1883,7 +1889,7 @@ impl DynamicIslandApp {
                         valid,
                         egui::Button::new(RichText::new("Copiar imagem").size(12.5).color(pal.fg))
                             .fill(pal.accent.linear_multiply(0.32))
-                            .rounding(8.0)
+                            .corner_radius(8.0)
                             .min_size(Vec2::new(104.0, 31.0)),
                     )
                     .clicked();
@@ -1892,7 +1898,7 @@ impl DynamicIslandApp {
                         valid,
                         egui::Button::new(RichText::new("Copiar resumo").size(12.5))
                             .fill(pal.card_alt)
-                            .rounding(8.0)
+                            .corner_radius(8.0)
                             .min_size(Vec2::new(100.0, 31.0)),
                     )
                     .clicked();
@@ -1901,7 +1907,7 @@ impl DynamicIslandApp {
                         valid,
                         egui::Button::new(RichText::new("Curto").size(11.5))
                             .fill(pal.card_alt)
-                            .rounding(8.0)
+                            .corner_radius(8.0)
                             .min_size(Vec2::new(52.0, 31.0)),
                     )
                     .clicked();
@@ -1963,7 +1969,7 @@ impl DynamicIslandApp {
                 } else {
                     Stroke::NONE
                 })
-                .rounding(10.0);
+                .corner_radius(10.0);
                 if col
                     .add_sized([col.available_width(), 33.0], button)
                     .clicked()
@@ -2070,7 +2076,7 @@ impl DynamicIslandApp {
             ]) {
                 let featured = sc.xp_per_msg == 20;
                 let base = if self.studio_mode { pal.bg } else { pal.card };
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(if featured {
                         base.lerp_to_gamma(color, 0.10)
                     } else {
@@ -2084,7 +2090,7 @@ impl DynamicIslandApp {
                             pal.border
                         },
                     ))
-                    .rounding(14.0)
+                    .corner_radius(14.0)
                     .inner_margin(9.0)
                     .show(col, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -2285,7 +2291,7 @@ impl DynamicIslandApp {
             ui.label(
                 RichText::new(format!(
                     "Consultando a partir de #{}…",
-                    format_xp_number(self.searching as u64)
+                    format_xp_number(self.search_rank as u64)
                 ))
                 .size(11.5)
                 .color(pal.sec),
@@ -2331,7 +2337,7 @@ impl DynamicIslandApp {
                         [width, 29.0],
                         egui::TextEdit::singleline(field)
                             .font(egui::FontId::proportional(12.0))
-                            .margin(egui::Margin::symmetric(9.0, 6.0))
+                            .margin(egui::Margin::symmetric(9, 6))
                             .vertical_align(egui::Align::Center)
                             .hint_text(hint),
                     )
@@ -2368,7 +2374,7 @@ impl DynamicIslandApp {
                     [ui.available_width(), 29.0],
                     egui::TextEdit::singleline(&mut self.rank_hint)
                         .font(FontId::proportional(12.0))
-                        .margin(egui::Margin::symmetric(9.0, 6.0))
+                        .margin(egui::Margin::symmetric(9, 6))
                         .hint_text("Opcional · posição do /rank para acelerar a busca"),
                 )
                 .labelled_by(label.id);
@@ -2406,7 +2412,7 @@ impl DynamicIslandApp {
                         .color(if pal.is_light { Color32::WHITE } else { pal.bg }),
                 )
                 .fill(pal.accent)
-                .rounding(9.0)
+                .corner_radius(9.0)
                 .min_size(Vec2::new(124.0, 29.0));
                 let clicked = ui.add(button).clicked();
                 if clicked && self.sync_rx.is_some() {
@@ -2655,9 +2661,33 @@ impl DynamicIslandApp {
         }
         if self.hidden_for_game {
             self.sync_win32_clip_region(ctx, Rect::ZERO, 0.0, false);
-            // No periodic repaint is needed while hidden. OS/input events wake egui.
+            // Verificar novamente se o jogo saiu de tela cheia, mesmo sem entrada do mouse.
+            ctx.request_repaint_after(self.check_game.saturating_duration_since(now));
         }
         self.hidden_for_game
+    }
+
+    fn schedule_repaint(&self, ctx: &egui::Context, animating: bool) {
+        let ms = if animating || self.level_until.is_some() {
+            16
+        } else if self.reminder.warning() {
+            50
+        } else if self.reminder.running() {
+            100
+        } else if (self.sync_rx.is_some() && !self.waiting_for_mee6())
+            || self.download_rx.is_some()
+            || self.update_rx.is_some()
+        {
+            250
+        } else if self.progress.game && !self.studio_mode {
+            700
+        } else {
+            // Manter relógio, auto-sync e verificação de versões sem depender do mouse.
+            1000
+        };
+        // O egui desconta predicted_dt do atraso e pode transformar 16 ms em zero.
+        let predicted = ctx.input(|i| StdDuration::from_secs_f32(i.predicted_dt));
+        ctx.request_repaint_after(StdDuration::from_millis(ms) + predicted);
     }
 
     fn restore_defaults(&mut self) {
@@ -2888,7 +2918,13 @@ impl DynamicIslandApp {
         let rad = 20.0;
         self.sync_win32_clip_region(ctx, full, rad, false);
 
-        paint_shell(ui.painter(), full, Rounding::same(rad), pal.bg, pal.border);
+        paint_shell(
+            ui.painter(),
+            full,
+            CornerRadius::from(rad),
+            pal.bg,
+            pal.border,
+        );
 
         let inner = full.shrink(16.0);
         let mut root = ui.new_child(egui::UiBuilder::new().max_rect(inner));
@@ -2912,7 +2948,7 @@ impl DynamicIslandApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let close_b = egui::Button::new(RichText::new("×").size(12.0).color(pal.sec))
                     .fill(pal.card)
-                    .rounding(Rounding::same(10.0))
+                    .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(28.0, 26.0));
                 if ui.add(close_b).clicked() {
                     self.flush_config_if_needed(true);
@@ -2926,7 +2962,7 @@ impl DynamicIslandApp {
                         .color(Color32::WHITE),
                 )
                 .fill(pal.accent)
-                .rounding(Rounding::same(12.0))
+                .corner_radius(CornerRadius::same(12))
                 .min_size(Vec2::new(0.0, 26.0));
                 if ui.add(back_b).clicked() {
                     self.exit_studio_mode(ctx);
@@ -2951,11 +2987,11 @@ impl DynamicIslandApp {
                 root.set_min_width(900.0);
                 root.spacing_mut().item_spacing.x = 12.0;
                 root.columns(2, |cols| {
-                    let card = egui::Frame::none()
+                    let card = egui::Frame::NONE
                         .fill(pal.card)
                         .stroke(Stroke::new(1.0, pal.border))
-                        .rounding(Rounding::same(14.0))
-                        .inner_margin(egui::Margin::same(12.0));
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(egui::Margin::same(12));
                     for col in cols.iter_mut() {
                         col.spacing_mut().item_spacing.x = 8.0;
                     }
@@ -2989,17 +3025,23 @@ impl DynamicIslandApp {
 
 // SetWindowRgn defines the outer silhouette. Fill through that edge so egui
 // only anti-aliases the inner curve, even on fractional DPI scales.
-fn paint_shell(painter: &egui::Painter, rect: Rect, corners: Rounding, bg: Color32, edge: Color32) {
+fn paint_shell(
+    painter: &egui::Painter,
+    rect: Rect,
+    corners: CornerRadius,
+    bg: Color32,
+    edge: Color32,
+) {
     let scale = painter.ctx().pixels_per_point();
     let width = (1.5 * scale).round().max(2.0) / scale;
-    let inset = |r: f32| (r - width).max(0.0);
-    let inner = Rounding {
+    let inset = |r: u8| r.saturating_sub(width.round() as u8);
+    let inner = CornerRadius {
         nw: inset(corners.nw),
         ne: inset(corners.ne),
         sw: inset(corners.sw),
         se: inset(corners.se),
     };
-    painter.rect_filled(rect.expand(1.0 / scale), Rounding::ZERO, edge);
+    painter.rect_filled(rect.expand(1.0 / scale), CornerRadius::ZERO, edge);
     painter.rect_filled(rect.shrink(width), inner, bg);
 }
 
@@ -3027,7 +3069,7 @@ fn choices<T: Copy + PartialEq, const N: usize>(
             } else {
                 pal.sec
             }))
-            .rounding(8.0)
+            .corner_radius(8.0)
             .stroke(if active {
                 Stroke::new(1.0, pal.accent.linear_multiply(0.65))
             } else {
@@ -3074,16 +3116,15 @@ fn fullscreen_active() -> bool {
     false
 }
 
-impl eframe::App for DynamicIslandApp {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+impl Drop for DynamicIslandApp {
+    fn drop(&mut self) {
         self.flush_config_if_needed(true);
     }
+}
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl DynamicIslandApp {
+    pub fn update(&mut self, root: &mut Ui) {
+        let ctx = &root.ctx().clone();
         let now = Instant::now();
         let elapsed = now - self.last_frame;
         let dt = elapsed.as_secs_f32().clamp(0.001, 0.05);
@@ -3096,7 +3137,7 @@ impl eframe::App for DynamicIslandApp {
             } else if !self.hidden_for_game {
                 let fade = (left * 3.0).min((4.0 - left) * 4.0).clamp(0.0, 1.0);
                 let rect = if self.studio_mode {
-                    ctx.screen_rect()
+                    ctx.content_rect()
                 } else {
                     self.current_island_rect(self.physics.width.value, self.physics.height.value)
                 };
@@ -3142,7 +3183,7 @@ impl eframe::App for DynamicIslandApp {
             &mut visuals.widgets.hovered,
             &mut visuals.widgets.active,
         ] {
-            state.rounding = Rounding::same(7.0);
+            state.corner_radius = CornerRadius::same(7);
             state.bg_stroke = Stroke::NONE;
             state.fg_stroke.color = pal.fg;
         }
@@ -3152,7 +3193,10 @@ impl eframe::App for DynamicIslandApp {
         visuals.widgets.inactive.bg_fill = pal.card;
         visuals.widgets.hovered.bg_fill = pal.card_alt;
         visuals.selection.bg_fill = pal.accent;
-        ctx.set_visuals(visuals);
+        if self.applied_visual_theme != Some(self.island_theme) {
+            ctx.set_visuals(visuals);
+            self.applied_visual_theme = Some(self.island_theme);
+        }
 
         let plan = self.build_plan();
         let alert_active = self.reminder == Reminder::Waiting
@@ -3163,17 +3207,11 @@ impl eframe::App for DynamicIslandApp {
 
         if self.studio_mode {
             egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
-                .show(ctx, |ui| {
+                .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
+                .show_inside(root, |ui| {
                     self.ui_studio_mode(ctx, ui, pal, &plan, alert_active);
                 });
-            ctx.request_repaint_after(StdDuration::from_millis(
-                if self.reminder.running() || (self.sync_rx.is_some() && !self.waiting_for_mee6()) {
-                    16
-                } else {
-                    250
-                },
-            ));
+            self.schedule_repaint(ctx, false);
             return;
         }
 
@@ -3200,8 +3238,8 @@ impl eframe::App for DynamicIslandApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
-            .show(ctx, |ui| {
+            .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
+            .show_inside(root, |ui| {
                 if let Some(tab) =
                     self.paint_island_chrome(ui, island_rect, pal, &plan, alert_active)
                 {
@@ -3218,11 +3256,15 @@ impl eframe::App for DynamicIslandApp {
         // Let the content consume the wheel before navigating between tabs.
         if self.expanded && self.last_scroll_switch.elapsed() >= StdDuration::from_millis(180) {
             let next = ctx.input(|i| {
-                wheel_tab(
-                    self.active_tab,
-                    i.raw_scroll_delta.y,
-                    i.smooth_scroll_delta.y,
-                )
+                let raw = i
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                        _ => None,
+                    })
+                    .sum();
+                wheel_tab(self.active_tab, raw, i.smooth_scroll_delta.y)
             });
             if next != self.active_tab {
                 self.active_tab = next;
@@ -3231,14 +3273,7 @@ impl eframe::App for DynamicIslandApp {
             }
         }
 
-        if animating || self.reminder.warning() {
-            ctx.request_repaint_after(StdDuration::from_millis(8));
-        } else if (self.sync_rx.is_some() && !self.waiting_for_mee6()) || self.reminder.running() {
-            ctx.request_repaint_after(StdDuration::from_millis(24));
-        } else {
-            // Avoid continuous idle repaints while keeping the window responsive.
-            // Fully idle windows are event-driven. Active timers and sync use the branches above.
-        }
+        self.schedule_repaint(ctx, animating);
     }
 }
 

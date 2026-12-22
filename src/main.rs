@@ -15,12 +15,10 @@ mod spring;
 mod startup;
 mod theme;
 mod update_check;
+mod window;
 
-use eframe::{
-    egui::{self, IconData},
-    HardwareAcceleration,
-};
-use island_app::{DynamicIslandApp, CANVAS_H, CANVAS_W};
+use egui::IconData;
+use island_app::{CANVAS_H, CANVAS_W};
 
 fn load_app_icon() -> Option<IconData> {
     let bytes = include_bytes!("../assets/logo.png");
@@ -33,7 +31,7 @@ fn load_app_icon() -> Option<IconData> {
     })
 }
 
-fn main() -> eframe::Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MEE6 Dynamic Insland by hansuke")
         .with_inner_size([CANVAS_W, CANVAS_H])
@@ -48,14 +46,5 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(icon);
     }
 
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-
-    eframe::run_native(
-        "MEE6 Dynamic Insland by hansuke",
-        options,
-        Box::new(|cc| Ok(Box::new(DynamicIslandApp::new(cc)))),
-    )
+    window::run(viewport)
 }

@@ -1,7 +1,7 @@
 //! Curated Apple-editorial themes (Obsidian default, Watch Ultra, Desert Titanium,
 //! VisionOS, Midnight, and high-contrast macOS Light) + infographic layout modes.
 
-use eframe::egui::Color32;
+use egui::Color32;
 
 use crate::i18n::Lang;
 

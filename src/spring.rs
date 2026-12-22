@@ -81,6 +81,9 @@ impl Spring {
     /// para estabilidade numérica perfeita em qualquer taxa de atualização.
     pub fn step(&mut self, mut total_dt: f32, stiffness: f32, damping: f32) {
         const FIXED_DT: f32 = 0.0005;
+        if self.value == self.target && self.velocity == 0.0 {
+            return;
+        }
         total_dt = total_dt.clamp(0.0, 0.06);
         while total_dt > 0.0 {
             let dt = total_dt.min(FIXED_DT);
@@ -91,14 +94,15 @@ impl Spring {
             total_dt -= dt;
         }
 
-        if (self.value - self.target).abs() < 0.01 && self.velocity.abs() < 0.01 {
-            self.value = self.target;
-            self.velocity = 0.0;
+        if self.is_settled() {
+            self.reset(self.target);
         }
     }
 
     pub fn is_settled(&self) -> bool {
-        (self.value - self.target).abs() < 0.02 && self.velocity.abs() < 0.02
+        // A 284 px, um passo de 0,5 ms a 0,022 px/s já arredonda para zero em f32.
+        // Encerre esse resíduo sem interromper a passagem rápida pelo alvo.
+        (self.value - self.target).abs() < 0.01 && self.velocity.abs() < 0.05
     }
 }
 
@@ -183,6 +187,32 @@ impl IslandPhysics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_stops_requesting_frames_after_each_transition() {
+        for style in AnimStyle::ALL {
+            for fps in [30, 60, 120, 240, 1000] {
+                let mut island = IslandPhysics::new(274.0, 38.0);
+                for (w, h, tab, expanded) in [
+                    (504.0, 338.0, 2.0, true),
+                    (324.0, 40.0, 2.0, false),
+                    (284.0, 38.0, 2.0, false),
+                    (510.0, 368.0, 1.0, true),
+                    (504.0, 394.0, 3.0, true),
+                ] {
+                    let mut step =
+                        || island.step(1.0 / fps as f32, w, h, tab, expanded, style, 1.0);
+                    assert!(step());
+                    assert!(
+                        (0..3 * fps).any(|_| !step()),
+                        "{style:?} at {fps} FPS, {w}x{h}"
+                    );
+                    assert!(!step());
+                    assert_eq!((island.width.value, island.height.value), (w, h));
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_spring_converges_and_bouncy_overshoots() {

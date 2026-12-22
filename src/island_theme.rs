@@ -1,7 +1,7 @@
 //! Os 8 temas oficiais do Dynamic Island for Windows + estilos de forma,
 //! posição, visualizador de espectro e barra de progresso.
 
-use eframe::egui::Color32;
+use egui::Color32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandTheme {
