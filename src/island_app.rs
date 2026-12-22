@@ -1185,7 +1185,13 @@ impl DynamicIslandApp {
     }
 
     fn paint_spectrum(&self, painter: &egui::Painter, rect: Rect, color: Color32, active: bool) {
-        let elapsed = self.start_time.elapsed().as_secs_f32();
+        // The idle spectrum is static. Animated spectrum frames are useful only while
+        // there is active sync/audio-like activity, and avoiding them saves a repaint loop.
+        let elapsed = if active {
+            self.start_time.elapsed().as_secs_f32()
+        } else {
+            0.0
+        };
         match self.spectrum_style {
             SpectrumStyle::Bars => {
                 let bars = 5usize;
@@ -2649,7 +2655,7 @@ impl DynamicIslandApp {
         }
         if self.hidden_for_game {
             self.sync_win32_clip_region(ctx, Rect::ZERO, 0.0, false);
-            ctx.request_repaint_after(StdDuration::from_millis(250));
+            // No periodic repaint is needed while hidden. OS/input events wake egui.
         }
         self.hidden_for_game
     }
@@ -3211,7 +3217,13 @@ impl eframe::App for DynamicIslandApp {
 
         // Let the content consume the wheel before navigating between tabs.
         if self.expanded && self.last_scroll_switch.elapsed() >= StdDuration::from_millis(180) {
-            let next = ctx.input(|i| wheel_tab(self.active_tab, i.raw_scroll_delta.y, i.smooth_scroll_delta.y));
+            let next = ctx.input(|i| {
+                wheel_tab(
+                    self.active_tab,
+                    i.raw_scroll_delta.y,
+                    i.smooth_scroll_delta.y,
+                )
+            });
             if next != self.active_tab {
                 self.active_tab = next;
                 self.last_scroll_switch = now;
@@ -3225,7 +3237,7 @@ impl eframe::App for DynamicIslandApp {
             ctx.request_repaint_after(StdDuration::from_millis(24));
         } else {
             // Avoid continuous idle repaints while keeping the window responsive.
-            ctx.request_repaint_after(StdDuration::from_millis(250));
+            // Fully idle windows are event-driven. Active timers and sync use the branches above.
         }
     }
 }
