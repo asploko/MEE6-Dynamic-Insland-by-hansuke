@@ -3165,7 +3165,7 @@ impl eframe::App for DynamicIslandApp {
                 if self.reminder.running() || (self.sync_rx.is_some() && !self.waiting_for_mee6()) {
                     16
                 } else {
-                    60
+                    250
                 },
             ));
             return;
@@ -3221,14 +3221,11 @@ impl eframe::App for DynamicIslandApp {
 
         if animating || self.reminder.warning() {
             ctx.request_repaint_after(StdDuration::from_millis(8));
+        } else if (self.sync_rx.is_some() && !self.waiting_for_mee6()) || self.reminder.running() {
+            ctx.request_repaint_after(StdDuration::from_millis(24));
         } else {
-            ctx.request_repaint_after(StdDuration::from_millis(
-                if (self.sync_rx.is_some() && !self.waiting_for_mee6()) || self.reminder.running() {
-                    24
-                } else {
-                    40
-                },
-            ));
+            // Avoid continuous idle repaints while keeping the window responsive.
+            ctx.request_repaint_after(StdDuration::from_millis(250));
         }
     }
 }
